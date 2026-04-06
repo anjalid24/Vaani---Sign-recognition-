@@ -13,14 +13,21 @@ class Config:
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-key")
     DEBUG = os.getenv("DEBUG", "False").lower() == "true"
     
-    # Database - SQLAlchemy (Local SQLite)
+    # Database - Support both SQLite and PostgreSQL
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-    DEFAULT_DB_PATH = os.path.join(BASE_DIR, "vaani.db")
+    DATABASE_URL = os.getenv("DATABASE_URL")
     
-    # Force use local SQLite for now
-    SQLALCHEMY_DATABASE_URI = f"sqlite:///{DEFAULT_DB_PATH}"
+    # Use PostgreSQL if available, else fall back to SQLite
+    if DATABASE_URL:
+        # For PostgreSQL from environment variable
+        SQLALCHEMY_DATABASE_URI = DATABASE_URL
+    else:
+        # Local SQLite for development
+        DEFAULT_DB_PATH = os.path.join(BASE_DIR, "vaani.db")
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{DEFAULT_DB_PATH}"
+    
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ENGINE_OPTIONS = {}
+    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True} if DATABASE_URL else {}
     
     # Email settings
     SMTP_SERVER = os.getenv("SMTP_SERVER", "smtp.gmail.com")
@@ -45,9 +52,18 @@ class DevelopmentConfig(Config):
 class ProductionConfig(Config):
     """Production configuration"""
     DEBUG = False
+    # Enforce HTTPS in production
+    SESSION_COOKIE_SECURE = True
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = 'Lax'
 
 
 # Select configuration based on environment
+config = {
+    'development': DevelopmentConfig,
+    'production': ProductionConfig,
+    'default': DevelopmentConfig
+}
 config_by_name = {
     "development": DevelopmentConfig,
     "production": ProductionConfig,
