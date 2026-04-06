@@ -1,0 +1,25 @@
+# Backend files - not needed for frontend deployment
+backend/
+ai_service/
+instance/
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+docs/
+server_log.txt
+
+# Version control
+.git/
+.gitignore
+
+# Node modules (if any)
+node_modules/
+
+# Development files
+.env
+.env.local
+.env.*.local

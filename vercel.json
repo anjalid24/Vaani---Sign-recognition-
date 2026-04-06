@@ -1,0 +1,14 @@
+{
+  "buildCommand": "echo 'Frontend ready for deployment'",
+  "installCommand": "echo 'No build needed for static files'",
+  "public": "public",
+  "env": {
+    "REACT_APP_API_URL": "@vaani_api_url"
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/$1"
+    }
+  ]
+}
