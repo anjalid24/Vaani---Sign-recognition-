@@ -9,13 +9,16 @@ python-dotenv==1.2.1
 SQLAlchemy==2.0.46
 psycopg2-binary==2.9.9
 
-# Machine Learning (Optional - only if using ML features)
+# Machine Learning & Computer Vision
 numpy==1.24.3
-opencv-python==4.8.1.78
-mediapipe>=0.10.0
-scikit-learn==1.2.0  # Must match version model was trained with
-scipy==1.10.1  # Compatible with numpy 1.24.3
-pyttsx3>=2.90  # Text-to-speech for SPEAK feature
+scipy==1.10.1
+scikit-learn==1.2.0
+
+# Optional ML Features (uncomment if needed on server)
+# opencv-python==4.8.1.78
+# mediapipe>=0.10.0
+# pyttsx3>=2.90
 
 # Production
 gunicorn==21.2.0
+Werkzeug>=2.3.7
