@@ -1,6 +1,6 @@
 # VAANI - Voice for Voiceless
 
-An intelligent Indian Sign Language (ISL) learning platform with AI-powered recognition capabilities.
+An Indian Sign Language (ISL) learning platform with AI-powered recognition capabilities.
 
 ## 🌟 Overview
 
@@ -206,7 +206,7 @@ For email notifications and password recovery, configure email settings in `back
 ## 💻 Technology Stack
 
 **Frontend**
-- HTML5, CSS3, JavaScript
+- HTML5, CSS3, JavaScript 
 - Bootstrap 5 for responsive design
 - Font Awesome icons
 - Real-time webcam integration
@@ -253,34 +253,3 @@ Contributions are welcome! To contribute:
 4. Push to the branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
 
-## 📝 License & Contact
-
-**Project**: VAANI - Voice for Voiceless
-
-**Contact Information**:
-- Email: contact@vaani.org
-- Partnerships: partnerships@vaani.org
-- Phone: +91 11 2345 6789
-- Website: www.vaani.org
-
-**Social Media**:
-- Facebook
-- Twitter
-- YouTube
-- Instagram
-
-## ♿ Accessibility
-
-This platform follows the accessibility guidelines of the Government of India and is designed to be inclusive for all users, with special focus on the deaf and hard-of-hearing community.
-
-## 🙏 Acknowledgments
-
-- MediaPipe for hand detection models
-- Bootstrap team for responsive framework
-- All contributors and NGO partners supporting ISL promotion
-
----
-
-**Last Updated**: April 2026
-
-For more information, visit [www.vaani.org](www.vaani.org) or contact us at contact@vaani.org
