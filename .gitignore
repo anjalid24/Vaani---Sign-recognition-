@@ -61,3 +61,10 @@ htmlcov/
 
 # Processed data (can be regenerated)
 # backend/processed_keypoints/
+
+# Runtime data must never ship in source
+*.db
+*.sqlite
+*.sqlite3
+server_log.txt
+node_modules/

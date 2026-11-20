@@ -1,30 +1,4 @@
-"""
-VAANI Server Launcher
-Run this to start the Flask development server
-"""
-import os
-import sys
+from app import create_app
 
-# Set working directory to the script's location
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
-
-# Server will use the database path defined in config.py
-
-print("=" * 50)
-print("Starting VAANI Server...")
-print("=" * 50)
-print("[*] Server URL: http://127.0.0.1:5000")
-print("[*] Admin Panel: http://127.0.0.1:5000/admin")
-print("=" * 50)
-print()
-
-# Import and run the Flask app
-try:
-    from app import app
-    app.run(debug=True, host="127.0.0.1", port=5000, use_reloader=False)
-except KeyboardInterrupt:
-    print("\n\nServer stopped by user")
-    sys.exit(0)
-except Exception as e:
-    print(f"\nError starting server: {e}")
-    sys.exit(1)
+if __name__ == "__main__":
+    create_app().run(host="127.0.0.1", port=5000, debug=False)

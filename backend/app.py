@@ -1,486 +1,280 @@
-print("[DEBUG] backend/app.py loaded!")
-from flask import Flask, request, jsonify, render_template, send_from_directory
-from flask_cors import CORS
+"""VAANI API and local application. The public portfolio is static-only."""
+from datetime import date, datetime
+from functools import wraps
+from pathlib import Path
+import hmac
+import secrets
+import os
+
+from flask import Flask, Blueprint, request, jsonify, session, send_from_directory, render_template, redirect
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from werkzeug.security import generate_password_hash, check_password_hash
 from config import Config
 from extensions import db
-import os
-from datetime import datetime
-import random
-import string
-from werkzeug.security import generate_password_hash, check_password_hash
+from models.database_models import SignDictionary, NGO, Event, NGORequest, NGOAccount
 from utils.email_sender import send_approval_email, send_rejection_email
 
-def create_app():
+api = Blueprint('vaani', __name__)
+limiter = Limiter(key_func=get_remote_address, default_limits=['200 per minute'])
+PUBLIC = Path(__file__).resolve().parents[1] / 'public'
+
+
+def create_app(overrides=None):
     app = Flask(__name__)
     app.config.from_object(Config)
-    CORS(app, resources={r"/api/*": {"origins": "*"}}, supports_credentials=True)
-    
-    # Initialize database
+    if overrides:
+        app.config.update(overrides)
+    if os.getenv('FLASK_ENV') == 'production' and len(os.getenv('SECRET_KEY', '')) < 32:
+        raise RuntimeError('Production requires a private SECRET_KEY of at least 32 characters')
+    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    (Path(__file__).parent / 'instance').mkdir(exist_ok=True)
     db.init_app(app)
-    
+    limiter.init_app(app)
+    app.register_blueprint(api)
     with app.app_context():
-        # Import models here to avoid circular imports
-        from models.database_models import SignDictionary, NGO, Event, NGORequest, NGOAccount
-        # Create all tables
         db.create_all()
-    
+
+    @app.after_request
+    def headers(response):
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+        response.headers['X-Frame-Options'] = 'DENY'
+        if request.path.startswith('/api/'):
+            response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.errorhandler(500)
+    def server_error(error):
+        db.session.rollback()
+        return jsonify(error='An internal error occurred'), 500
+
     return app
 
-app = create_app()
 
-# Import models after app creation
-from models.database_models import SignDictionary, NGO, Event, NGORequest, NGOAccount
+def payload():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
 
-# ---------------- MAIN PAGE (NEW FRONTEND) ----------------
-@app.route("/")
-@app.route("/index.html")
+
+def text(data, key, max_length=500):
+    value = data.get(key)
+    return value.strip() if isinstance(value, str) and len(value) <= max_length else ''
+
+
+def protected(role):
+    def decorate(fn):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            if session.get('role') != role:
+                return jsonify(error='Authentication required'), 401
+            if request.method != 'GET':
+                token = request.headers.get('X-CSRF-Token', '')
+                if not token or not hmac.compare_digest(token, session.get('csrf', '')):
+                    return jsonify(error='Invalid CSRF token'), 403
+            return fn(*args, **kwargs)
+        return wrapped
+    return decorate
+
+
+def begin_session(role, **values):
+    session.clear()
+    session.permanent = True
+    session.update(role=role, csrf=secrets.token_urlsafe(32), **values)
+    return session['csrf']
+
+
+@api.get('/')
+@api.get('/index.html')
 def home():
-    return render_template("frontend/index.html")
+    return send_from_directory(PUBLIC, 'index.html')
 
-@app.route("/loading.html")
-def loading():
-    return render_template("frontend/loading.html")
 
-@app.route("/about.html")
-def about():
-    return render_template("frontend/about.html")
+@api.get('/assets/<path:filename>')
+def assets(filename):
+    return send_from_directory(PUBLIC / 'assets', filename)
 
-@app.route("/dictionary.html")
+
+@api.get('/style.css')
+@api.get('/app.js')
+@api.get('/model.mjs')
+def static_app():
+    return send_from_directory(PUBLIC, request.path.lstrip('/'))
+
+
+@api.get('/login.html')
+@api.get('/admin')
+def account_page():
+    return render_template('account.html')
+
+
+@api.get('/local')
+@api.get('/dictionary.html')
+@api.get('/events.html')
+@api.get('/ngo-partners.html')
+@api.get('/contact.html')
+def local_data():
+    return render_template('local.html')
+
+
+@api.get('/about.html')
+@api.get('/loading.html')
+def legacy_link():
+    return redirect('/#project')
+
+
+@api.get('/api/dictionary')
 def dictionary():
-    return render_template("frontend/dictionary.html")
+    search = request.args.get('search', '').strip()[:100]
+    # Escape SQL LIKE wildcards so user input remains a literal search.
+    escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    query = SignDictionary.query
+    if search:
+        query = query.filter(SignDictionary.word.ilike(f'%{escaped}%', escape='\\'))
+    signs = query.order_by(SignDictionary.word, SignDictionary.sign_id).limit(100).all()
+    if search:
+        signs.sort(key=lambda s: s.word.casefold() != search.casefold())
+    return jsonify([s.to_dict() for s in signs])
 
-@app.route("/events.html")
+
+@api.get('/api/events')
 def events():
-    return render_template("frontend/events.html")
+    upcoming, past = [], []
+    for event in Event.query.all():
+        (upcoming if event.event_date >= date.today() else past).append(event.to_dict())
+    return jsonify(upcoming=sorted(upcoming, key=lambda e: e['event_date']), past=sorted(past, key=lambda e: e['event_date'], reverse=True))
 
-@app.route("/ngo-partners.html")
-def ngo_partners():
-    return render_template("frontend/ngo-partners.html")
 
-@app.route("/contact.html")
-def contact():
-    return render_template("frontend/contact.html")
-
-@app.route("/login.html")
-def login_page():
-    return render_template("frontend/login.html")
-
-@app.route("/admin")
-def admin():
-    return render_template("admin_requests.html")
-
-# ---------------- SERVE STATIC FILES FROM NEW FRONTEND ----------------
-@app.route("/style.css")
-def serve_new_frontend_css():
-    return send_from_directory(os.path.join(app.template_folder, 'frontend'), 'style.css')
-
-@app.route("/<path:filename>")
-def serve_new_frontend_assets(filename):
-    # Serve images and other assets from new_frontend folder
-    if filename.endswith(('.jpg', '.jpeg', '.png', '.gif', '.svg', '.webp', '.ico', '.avif')):
-        return send_from_directory(os.path.join(app.template_folder, 'frontend'), filename)
-    # Fallback to templates folder for other static files
-    return send_from_directory(app.template_folder, filename)
-
-# ---------------- SERVE JS/CSS FROM TEMPLATES ----------------
-@app.route("/js/<path:filename>")
-def serve_js(filename):
-    # Try main js folder first, then frontend/js
-    main_js = os.path.join(app.template_folder, 'js')
-    frontend_js = os.path.join(app.template_folder, 'frontend', 'js')
-    if os.path.exists(os.path.join(main_js, filename)):
-        return send_from_directory(main_js, filename)
-    return send_from_directory(frontend_js, filename)
-
-@app.route("/css/<path:filename>")
-def serve_css(filename):
-    return send_from_directory(os.path.join(app.template_folder, 'css'), filename)
-
-# ---------------- API ENDPOINTS ----------------
-@app.route("/api/dictionary", methods=["GET"])
-def get_dictionary():
-    try:
-        search = request.args.get('search', '').strip()
-        
-        if search:
-            # 1. Try exact match first
-            exact_match = SignDictionary.query.filter(SignDictionary.word.ilike(search)).first()
-            
-            other_matches = SignDictionary.query.filter(
-                SignDictionary.word.ilike(f'%{search}%'),
-                SignDictionary.word != search
-            ).all()
-
-            # 3. If it's a single letter, include other signs starting with that letter
-            letter_matches = []
-            if len(search) == 1:
-                letter_matches = SignDictionary.query.filter(
-                    SignDictionary.starting_letter.ilike(search),
-                    SignDictionary.word != search,
-                    ~SignDictionary.word.ilike(f'%{search}%') # Don't duplicate
-                ).all()
-
-            # Combine: Exact first, then others
-            signs = ([exact_match] if exact_match else []) + other_matches + letter_matches
-            
-            # Limit total results
-            signs = signs[:50]
-        else:
-            # Get all signs (limit 100)
-            signs = SignDictionary.query.order_by(SignDictionary.word).limit(100).all()
-
-        return jsonify([sign.to_dict() for sign in signs if sign is not None]), 200
-
-    except Exception as e:
-        print(f"[ERROR] Dictionary API failure: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
-
-@app.route("/api/events", methods=["GET"])
-def get_events():
-    try:
-        import heapq
-        from datetime import date
-        today = date.today()
-        
-        # Get all events
-        all_events = Event.query.all()
-        
-        # Use simple sorting first, or implement a Priority Queue (Min-Heap) 
-        # to efficiently get upcoming events
-        
-        upcoming_events = []
-        past_events = []
-        
-        for event in all_events:
-            event_data = event.to_dict()
-            event_date = date.fromisoformat(event_data['event_date'])
-            
-            if event_date >= today:
-                upcoming_events.append(event_data)
-            else:
-                past_events.append(event_data)
-        
-        # Sort upcoming events by date ascending
-        upcoming_events.sort(key=lambda x: x['event_date'])
-            
-        # Sort past events by date descending
-        past_events.sort(key=lambda x: x['event_date'], reverse=True)
-            
-        return jsonify({
-            "upcoming": upcoming_events,
-            "past": past_events
-        }), 200
-
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
-
-@app.route("/api/ngo/post-event", methods=["POST"])
+@api.post('/api/ngo/post-event')
+@protected('ngo')
 def post_event():
-    data = request.json
-
-    ngo_id = data.get("ngo_id")
-    title = data.get("title")
-    description = data.get("description")
-    event_date = data.get("event_date")
-    location = data.get("location")
-
-    print(f"Received event data: ngo_id={ngo_id}, title={title}, date={event_date}, location={location}")
-
-    if not all([ngo_id, title, event_date, location]):
-        return jsonify({"error": "Missing required fields"}), 400
-
+    account = db.session.get(NGOAccount, session.get('account_id'))
+    ngo = NGO.query.filter_by(email=account.email, is_active=True).first() if account and account.is_active else None
+    if not ngo:
+        return jsonify(error='Active NGO account required'), 403
+    data = payload()
+    # The browser never gets to choose another organization's identity.
+    if 'ngo_id' in data and str(data['ngo_id']) != str(ngo.ngo_id):
+        return jsonify(error='NGO identity does not match session'), 403
+    title, location = text(data, 'title', 200), text(data, 'location', 200)
     try:
-        # Create new event
-        new_event = Event(
-            ngo_id=ngo_id,
-            title=title,
-            description=description,
-            event_date=datetime.strptime(event_date, '%Y-%m-%d').date(),
-            location=location
-        )
-        
-        db.session.add(new_event)
+        event_date = date.fromisoformat(text(data, 'event_date', 10))
+    except ValueError:
+        return jsonify(error='Use a valid YYYY-MM-DD event date'), 400
+    if not title or not location:
+        return jsonify(error='Title and location are required'), 400
+    event = Event(ngo_id=ngo.ngo_id, title=title, location=location, event_date=event_date, description=text(data, 'description', 5000))
+    db.session.add(event)
+    db.session.commit()
+    return jsonify(message='Event created', event_id=event.event_id), 201
+
+
+@api.post('/api/ngo/partner')
+@limiter.limit('5 per hour')
+def partner():
+    data = payload()
+    limits = dict(org_name=200, contact_person=100, email=120, phone=15, city=100, purpose=500, description=5000)
+    values = {k: text(data, k, n) for k, n in limits.items()}
+    if not all(values.values()) or '@' not in values['email']:
+        return jsonify(error='Complete all fields with valid values'), 400
+    values['email'] = values['email'].lower()
+    db.session.add(NGORequest(**values, status='PENDING'))
+    db.session.commit()
+    return jsonify(success=True, message='Request submitted'), 201
+
+
+@api.post('/api/admin/login')
+@limiter.limit('5 per minute')
+def admin_login():
+    from flask import current_app
+    configured = current_app.config.get('ADMIN_TOKEN', '')
+    supplied = text(payload(), 'token', 512)
+    if len(configured) < 32:
+        return jsonify(error='Admin access is not configured'), 503
+    if not supplied or not hmac.compare_digest(configured, supplied):
+        return jsonify(error='Invalid credentials'), 401
+    return jsonify(success=True, csrf_token=begin_session('admin'))
+
+
+@api.get('/api/admin/ngo-requests')
+@protected('admin')
+def ngo_requests():
+    return jsonify([r.to_dict() for r in NGORequest.query.order_by(NGORequest.submitted_at.desc()).limit(200)])
+
+
+@api.post('/api/admin/ngo-request/action')
+@protected('admin')
+def request_action():
+    data = payload()
+    action = data.get('action')
+    if action not in ('APPROVED', 'REJECTED') or type(data.get('request_id')) is not int:
+        return jsonify(error='Valid request ID and action required'), 400
+    item = db.session.get(NGORequest, data['request_id'])
+    if not item:
+        return jsonify(error='Request not found'), 404
+    if item.status != 'PENDING':
+        return jsonify(error='Request already processed'), 409
+    if action == 'APPROVED':
+        if NGO.query.filter_by(email=item.email).first() or NGOAccount.query.filter_by(email=item.email).first():
+            return jsonify(error='An account already exists'), 409
+        password = secrets.token_urlsafe(24)
+        ngo = NGO(ngo_name=item.org_name, email=item.email, phone=item.phone, city=item.city, is_active=True)
+        db.session.add(ngo)
+        db.session.add(NGOAccount(request_id=item.request_id, email=item.email, password_hash=generate_password_hash(password), is_active=True))
+        item.status = action
         db.session.commit()
-
-        print("Event posted successfully")
-        return jsonify({
-            "message": "Event posted successfully"
-        }), 201
-
-    except Exception as e:
-        print(f"Error posting event: {str(e)}")
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 500
+        sent = send_approval_email(item.email, item.org_name, password)
+        # Never return generated passwords to a browser or log them.
+        return jsonify(message='Account approved', email_sent=bool(sent), ngo_id=ngo.ngo_id)
+    item.status = action
+    db.session.commit()
+    send_rejection_email(item.email, item.org_name)
+    return jsonify(message='Request rejected')
 
 
-@app.route("/api/ngo/partner", methods=["POST", "OPTIONS"])
-def partner_with_ngo():
-    if request.method == "OPTIONS":
-        return jsonify({"success": True}), 200
-        
-    print("\n" + "="*50)
-    print(f"NGO PARTNER REQUEST RECEIVED: {datetime.now()}")
-    print(f"Origin: {request.headers.get('Origin')}")
-    
-    try:
-        data = request.json
-        print(f"Data: {data}")
-    except Exception as e:
-        print(f"Error parsing JSON: {str(e)}")
-        return jsonify({"success": False, "error": "Invalid JSON"}), 400
-
-    # Match fields from NEW index.html form
-    org_name = data.get("org_name")
-    contact_person = data.get("contact_person")
-    email = data.get("email")
-    phone = data.get("phone")
-    city = data.get("city")
-    purpose = data.get("purpose")
-    description = data.get("description")
-
-    print(f"Extracted fields - org: {org_name}, contact: {contact_person}, email: {email}, phone: {phone}, city: {city}, purpose: {purpose}")
-
-    if not all([org_name, contact_person, email, phone, city, purpose, description]):
-        print("ERROR: Missing required fields")
-        return jsonify({"success": False, "error": "Missing required fields"}), 400
-
-    try:
-        # Create new NGO request
-        new_request = NGORequest(
-            org_name=org_name,
-            contact_person=contact_person,
-            email=email,
-            phone=phone,
-            city=city,
-            purpose=purpose,
-            description=description,
-            status="PENDING"
-        )
-        
-        db.session.add(new_request)
-        db.session.commit()
-
-        print("Partnership request inserted successfully")
-        return jsonify({
-            "success": True,
-            "message": "NGO partnership request submitted successfully"
-        }), 201
-
-    except Exception as e:
-        print(f"Error in partner_with_ngo: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        db.session.rollback()
-        return jsonify({
-            "success": False,
-            "error": str(e)
-        }), 500
-
-
-@app.route("/api/admin/ngo-requests", methods=["GET"])
-def get_ngo_requests():
-    try:
-        requests = NGORequest.query.order_by(NGORequest.submitted_at.desc()).all()
-        return jsonify([req.to_dict() for req in requests]), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/admin/ngo-request/action", methods=["POST"])
-def handle_ngo_request_action():
-    data = request.json
-    request_id = data.get("request_id")
-    action = data.get("action")
-
-    if action not in ["APPROVED", "REJECTED"]:
-        return jsonify({"error": "Invalid action"}), 400
-
-    try:
-        # Get the request
-        ngo_request = NGORequest.query.get(request_id)
-        if not ngo_request:
-            return jsonify({"error": "Request not found"}), 404
-        
-        # Check if already processed
-        if ngo_request.status != "PENDING":
-            return jsonify({"error": f"Request already {ngo_request.status.lower()}"}), 400
-        
-        # If approved → create NGO account and NGO entry
-        if action == "APPROVED":
-            email = ngo_request.email
-            org_name = ngo_request.org_name
-            phone = ngo_request.phone
-            city = ngo_request.city
-
-            # Check if NGO or account already exists with this email
-            existing_ngo = NGO.query.filter_by(email=email).first()
-            existing_account = NGOAccount.query.filter_by(email=email).first()
-            
-            if existing_ngo or existing_account:
-                return jsonify({"error": f"An NGO with email '{email}' already exists and is approved."}), 400
-
-            temp_password = "VAANI@" + ''.join(
-                random.choices(string.digits, k=4)
-            )
-
-            password_hash = generate_password_hash(temp_password)
-
-            # Create NGO entry in ngos table
-            new_ngo = NGO(
-                ngo_name=org_name,
-                email=email,
-                phone=phone,
-                city=city,
-                is_active=True
-            )
-            db.session.add(new_ngo)
-            db.session.flush()  # Get the ngo_id
-
-            # Create NGO account
-            new_account = NGOAccount(
-                request_id=request_id,
-                email=email,
-                password_hash=password_hash,
-                is_active=True
-            )
-            db.session.add(new_account)
-            
-            # Update request status
-            ngo_request.status = "APPROVED"
-            
-            db.session.commit()
-
-            # Try to send approval email
-            email_sent = False
-            try:
-                email_sent = send_approval_email(email, org_name, temp_password)
-            except Exception as email_error:
-                print(f"Warning: Failed to send approval email: {email_error}")
-                email_sent = False
-
-            return jsonify({
-                "message": "NGO approved and account created",
-                "temp_password": temp_password,
-                "email_sent": email_sent,
-                "ngo_id": new_ngo.ngo_id
-            }), 200
-        
-        # Send rejection email if rejected
-        if action == "REJECTED":
-            ngo_request.status = "REJECTED"
-            db.session.commit()
-            try:
-                send_rejection_email(ngo_request.email, ngo_request.org_name)
-            except Exception as email_error:
-                print(f"Warning: Failed to send rejection email: {email_error}")
-        
-        return jsonify({"message": "NGO request rejected"}), 200
-
-    except Exception as e:
-        print(f"Error in handle_ngo_request_action: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 500
-
-@app.route("/api/login", methods=["POST"])
+@api.post('/api/login')
+@limiter.limit('5 per minute')
 def login():
-    try:
-        data = request.json
-        email = data.get("email")
-        password = data.get("password")
-        
-        if not email or not password:
-            return jsonify({"success": False, "error": "Email and password are required"}), 400
-            
-        # Check NGO accounts
-        account = NGOAccount.query.filter_by(email=email).first()
-        if account and account.is_active and check_password_hash(account.password_hash, password):
-            # Get NGO info
-            ngo = NGO.query.filter_by(email=email).first()
-            return jsonify({
-                "success": True,
-                "message": "NGO Login successful",
-                "user_type": "ngo",
-                "ngo_id": ngo.ngo_id if ngo else None,
-                "ngo_name": ngo.ngo_name if ngo else "NGO Partner",
-                "email": email
-            }), 200
-            
-        return jsonify({"success": False, "error": "Invalid email or password"}), 401
-        
-    except Exception as e:
-        print(f"Error in login: {str(e)}")
-        return jsonify({"success": False, "error": str(e)}), 500
+    data = payload()
+    email, password = text(data, 'email', 120).lower(), text(data, 'password', 512)
+    account = NGOAccount.query.filter_by(email=email).first() if email and password else None
+    if not account or not account.is_active or not check_password_hash(account.password_hash, password):
+        return jsonify(error='Invalid email or password'), 401
+    ngo = NGO.query.filter_by(email=email, is_active=True).first()
+    if not ngo:
+        return jsonify(error='Active NGO profile required'), 403
+    account.last_login = datetime.utcnow()
+    db.session.commit()
+    token = begin_session('ngo', account_id=account.account_id)
+    return jsonify(success=True, user_type='ngo', ngo_id=ngo.ngo_id, ngo_name=ngo.ngo_name, csrf_token=token)
 
 
-@app.route("/api/ngos", methods=["GET"])
-def get_ngos():
-    """Get all active NGO partners"""
-    try:
-        ngos = NGO.query.filter_by(is_active=True).order_by(NGO.created_at.desc()).all()
-        return jsonify([ngo.to_dict() for ngo in ngos]), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-# ---------------- PRACTICE SESSION LAUNCHER ----------------
-@app.route("/api/practice/start", methods=["POST"])
-def start_practice_session():
-    """
-    Launch the standalone Sign Language Detector UI application.
-    This opens the OpenCV-based inference classifier with full features:
-    - ADD LETTER, SPACE, CLEAR buttons
-    - SPEAK (text-to-speech)
-    - MIRROR mode
-    - Sentence building
-    """
-    import subprocess
-    import sys
-    
-    try:
-        # Path to the ai_service directory
-        ai_service_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'ai_service'))
-        inference_script = os.path.join(ai_service_path, 'inference_classifier.py')
-        
-        if not os.path.exists(inference_script):
-            return jsonify({
-                "success": False,
-                "error": f"Inference classifier not found at {inference_script}"
-            }), 404
-        
-        # Launch the inference classifier as a separate process
-        # Use the Python executable from the current environment
-        python_exe = sys.executable
-        
-        # Start the process (non-blocking)
-        process = subprocess.Popen(
-            [python_exe, inference_script],
-            cwd=ai_service_path,
-            creationflags=subprocess.CREATE_NEW_CONSOLE if os.name == 'nt' else 0
-        )
-        
-        return jsonify({
-            "success": True,
-            "message": "Sign Language Detector UI launched successfully",
-            "pid": process.pid
-        }), 200
-        
-    except Exception as e:
-        print(f"Error launching practice session: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        return jsonify({
-            "success": False,
-            "error": str(e)
-        }), 500
+@api.get('/api/session')
+def session_info():
+    return jsonify(role=session.get('role'), csrf_token=session.get('csrf') if session.get('role') else None)
 
 
+@api.post('/api/logout')
+def logout():
+    token = request.headers.get('X-CSRF-Token', '')
+    if not token or not hmac.compare_digest(token, session.get('csrf', '')):
+        return jsonify(error='Invalid CSRF token'), 403
+    session.clear()
+    return jsonify(success=True)
 
-if __name__ == "__main__":
-    app.run(debug=True, host="127.0.0.1", port=5000)
+
+@api.get('/api/ngos')
+def ngos():
+    # Public profiles do not need to publish private email/phone fields.
+    return jsonify([dict(ngo_id=n.ngo_id, ngo_name=n.ngo_name, city=n.city) for n in NGO.query.filter_by(is_active=True).order_by(NGO.created_at.desc()).limit(200)])
+
+
+@api.post('/api/practice/start')
+def start_practice():
+    # A web request must never spawn a desktop UI on the host. Run the documented
+    # local command yourself; the experimental model is not a hosted API.
+    return jsonify(error='Desktop recognition is local-only. See README for the explicit local command.'), 410
+
+
+if __name__ == '__main__':
+    create_app().run(host='127.0.0.1', port=5000, debug=False)

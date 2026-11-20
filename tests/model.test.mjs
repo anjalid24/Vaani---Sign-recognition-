@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prompts,cleanState,selectPrompts,toggleSaved,markReviewed} from '../public/model.mjs';
+test('twelve unique prompts, no claimed sign data',()=>{assert.equal(prompts.length,12);assert.equal(new Set(prompts.map(p=>p.id)).size,12);assert.ok(prompts.every(p=>!p.image&&!p.translation));});
+test('saved state rejects unknown IDs and duplicates',()=>{assert.deepEqual(cleanState({saved:['hello','hello','bad'],reviewed:['water',1]}),{saved:['hello'],reviewed:['water']});});
+test('corrupt or missing state is safe',()=>{for(const v of [null,undefined,42,'bad',{}])assert.deepEqual(cleanState(v),{saved:[],reviewed:[]});});
+test('toggle only known prompts',()=>{let s=cleanState(null);s=toggleSaved(s,'hello');assert.deepEqual(s.saved,['hello']);assert.deepEqual(toggleSaved(s,'hello').saved,[]);assert.deepEqual(toggleSaved(s,'bad'),s);});
+test('search trims and matches without case',()=>{assert.equal(selectPrompts({query:'  HELLO  '})[0].id,'hello');assert.equal(selectPrompts({query:'<img onerror=alert(1)>'}).length,0);});
+test('filters combine with search',()=>{assert.equal(selectPrompts({query:'water',category:'People'}).length,0);assert.equal(selectPrompts({category:'People'}).length,3);});
+test('saved collection and self-review are independent',()=>{let s=markReviewed(cleanState(null),'hello');s=markReviewed(s,'hello');assert.deepEqual(s.reviewed,['hello']);assert.deepEqual(s.saved,[]);assert.equal(selectPrompts({savedOnly:true,state:s}).length,0);});
+test('marking unknown IDs cannot corrupt progress',()=>{assert.deepEqual(markReviewed(cleanState(null),'bad'),cleanState(null));});

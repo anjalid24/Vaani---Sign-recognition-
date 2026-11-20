@@ -1,15 +1,6 @@
-"""
-WSGI entry point for Render deployment.
-This file allows Render to find and run the Flask app.
-"""
+"""WSGI entry point. Run: gunicorn wsgi:app"""
 import sys
-import os
-
-# Add backend directory to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'backend'))
-
-# Import the Flask app
-from app import app
-
-if __name__ == "__main__":
-    app.run()
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
+from app import create_app
+app = create_app()

@@ -1,14 +1,1 @@
-{
-  "buildCommand": "echo 'Frontend ready for deployment'",
-  "installCommand": "echo 'No build needed for static files'",
-  "public": "public",
-  "env": {
-    "REACT_APP_API_URL": "@vaani_api_url"
-  },
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/$1"
-    }
-  ]
-}
+{"buildCommand":"npm run build","outputDirectory":"dist","installCommand":"echo No frontend packages required","headers":[{"source":"/(.*)","headers":[{"key":"X-Content-Type-Options","value":"nosniff"},{"key":"Referrer-Policy","value":"strict-origin-when-cross-origin"},{"key":"Permissions-Policy","value":"camera=(), microphone=(), geolocation=()"}]}]}
